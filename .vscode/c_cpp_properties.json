@@ -6,6 +6,12 @@
       "compileCommands": "${workspaceFolder}/../build/blink/compile_commands.json",
       "compilerPath": "${userHome}/zephyr-sdk/v1.0.1/gnu/xtensa-espressif_esp32s3_zephyr-elf/bin/xtensa-espressif_esp32s3_zephyr-elf-g++",
       "intelliSenseMode": "linux-gcc-x64"
+    },
+    {
+      "name": "Zephyr (ha-mqtt)",
+      "compileCommands": "${workspaceFolder}/../build/ha-mqtt/compile_commands.json",
+      "compilerPath": "${userHome}/zephyr-sdk/v1.0.1/gnu/xtensa-espressif_esp32s3_zephyr-elf/bin/xtensa-espressif_esp32s3_zephyr-elf-g++",
+      "intelliSenseMode": "linux-gcc-x64"
     }
   ]
 }

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Application options of the Home Assistant feasibility prototype.
+# The values come from a local secrets.conf (not in Git), see secrets.conf.example.
+# Note: the strings end up in the firmware image in plain text.
+
+menu "Home Assistant feasibility prototype"
+
+config APP_WIFI_SSID
+	string "WiFi network name (SSID)"
+
+config APP_WIFI_PSK
+	string "WiFi password"
+
+config APP_MQTT_BROKER_HOST
+	string "MQTT broker address (IPv4 address, no name resolution in step 3)"
+
+config APP_MQTT_BROKER_PORT
+	int "MQTT broker port"
+	default 1883
+
+config APP_MQTT_USER
+	string "MQTT user name"
+
+config APP_MQTT_PASSWORD
+	string "MQTT password"
+
+endmenu
+
+module = HA_MQTT
+module-str = ha_mqtt
+source "subsys/logging/Kconfig.template.log_config"
+
+source "Kconfig.zephyr"

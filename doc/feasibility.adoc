@@ -18,6 +18,26 @@ Vorhanden ist bisher nur das Waveshare ESP32-S3-DEV-KIT-N8R8 (siehe xref:sw/tool
 . *LRA.*
 . *Gleichzeitiger Betrieb* von WLAN, LVGL und Regler, vor der PCB-Bestellung.
 
+== Studie Home-Assistant-Anbindung
+
+*Ziel:* Belegen, dass der ESP32-S3 unter Zephyr stabil mit Home-Assistant zusammenarbeitet. Go/No-Go für den Controller. Prototyp: `feasibility/ha-mqtt/`.
+
+*Entscheide:*
+
+* Protokoll zuerst MQTT mit Home-Assistant-Discovery. Der Broker läuft im Heimnetz (Home-Assistant-Instanz vorhanden, noch ohne MQTT-Clients).
+* Ohne TLS, bewusst als Abstrich für den Prototyp (Heimnetz, siehe Cyber-Security im Projektauftrag). Benutzername und Passwort laufen im Klartext durchs lokale Netz. TLS ist ein späterer, eigener Schritt (Speicher- und Rechenaufwand von mbedTLS dann messen).
+* Zugangsdaten (WLAN, MQTT) in einer lokalen `secrets.conf`, die `.gitignore` ausschliesst. Im Repository liegt nur `feasibility/ha-mqtt/secrets.conf.example` ohne echte Werte. Die Werte landen im Firmware-Image im Klartext (Flash nicht verschlüsselt).
+
+*Schritte:* (1) WLAN-Blobs holen, (2) nur WLAN verbinden und IP loggen, (3) MQTT verbinden und Status senden, (4) Befehl aus Home-Assistant empfangen und LED steuern, dazu Discovery, (5) Robustheit bei WLAN-Ausfall und Broker-Neustart.
+
+*Abnahmekriterien (vom Benutzer bestätigt, 2026-11-29):*
+
+* Das Board verbindet nach dem Start ohne Eingriff mit WLAN und Broker. Die Zeit bis dahin wird gemessen und notiert.
+* Die LED lässt sich aus Home-Assistant ein- und ausschalten und die Farbe ändern, mit einer Verzögerung unter einer Sekunde (Annahme, in der Praxis zu messen).
+* Nach WLAN-Ausfall oder Broker-Neustart verbindet das Board von selbst wieder.
+* Der Betrieb über mehrere Stunden läuft ohne Absturz oder Speicherwachstum (Dauer noch festzulegen).
+* Verbrauch an RAM und Flash wird notiert (kein Grenzwert).
+
 == Ergebnisse
 
 === Vorstufe (Stand 2026-11-25, teilweise)
@@ -27,10 +47,41 @@ Vorhanden ist bisher nur das Waveshare ESP32-S3-DEV-KIT-N8R8 (siehe xref:sw/tool
 * *JTAG-Debuggen unter WSL:* Das native USB (`303a:1001`) lässt sich per `usbipd attach` einbinden. Espressif-OpenOCD verbindet darüber, findet beide Kerne, und der Xtensa-GDB des SDK hält die laufende Firmware an und zeigt einen Backtrace mit Quellzeilen. Damit ist JTAG auf diesem Board nutzbar, auch über USB/IP. Der Benutzer hat das manuelle Debuggen mit Hardware-Breakpoint am Gerät bestätigt (normale Breakpoints gehen im Flash nicht). Details und Einschränkungen: xref:sw/toolchain.adoc#usb-wsl[toolchain.adoc].
 * *Offen:* Debuggen aus VS Code, C++-Header `<span>` und `<expected>` im Zephyr-Build, `west twister` auf `native_sim`.
 
+=== Home-Assistant-Studie, Schritt 2: nur WLAN (Stand 2026-11-29)
+
+* *Gebaut:* `scripts/build ha-mqtt -p always -- -DEXTRA_CONF_FILE=secrets.conf`, ohne Fehler und ohne Warnungen in der gefilterten Ausgabe. Image 570900 B Flash (6,8 %), 174496 B DRAM (43,7 %), 55772 B IRAM (13,4 %). Zum Vergleich der Blink-Prototyp: 137 KB Flash. Der Build brauchte zusätzlich das Modul `tf-psa-crypto` und alle WLAN-Blobs (siehe toolchain.adoc).
+* *Auf Hardware beobachtet (nur das Log, gelesen vom Agenten, Zugangsdaten nicht geloggt):* Das Board verbindet mit dem WLAN und bekommt per DHCP eine Adresse, 4,2 s nach dem Start (Zeitstempel des Logs seit Boot, einschliesslich Bootzeit, eine Messung). Im Log stand "WiFi connected" und "DHCP address ..., router ...".
+* *Nicht geprüft:* Wiederverbinden nach WLAN-Ausfall (die Schleife versucht alle 5 s einen neuen Verbindungsaufbau, wenn sie nicht verbunden ist, nie provoziert), mehrere Starts, Dauerbetrieb.
+
+=== Home-Assistant-Studie, Schritt 3: MQTT (Stand 2026-11-29, abgeschlossen bis auf Robustheit)
+
+* *Gebaut:* `scripts/build ha-mqtt -- -DEXTRA_CONF_FILE=secrets.conf`, ohne Fehler und ohne Warnungen (eine Warnung zu einem zu kleinen Puffer für die Uptime-Zahl wurde behoben). Image 571348 B Flash (6,8 %), rund 175 KB DRAM (43,9 %). Der Prototyp verbindet per TCP zum Broker, sendet MQTT 3.1.1 CONNECT mit Benutzer und Passwort aus `secrets.conf`, veröffentlicht nach dem Verbinden `mischpult/feasibility/status` (`online`, retained) und alle 10 s `mischpult/feasibility/uptime_s`. Bei Verlust von WLAN oder Broker verbindet er neu.
+* *Auf Hardware beobachtet (nur Log, vom Agenten gelesen):*
+** Erster Lauf: Der Broker war per TCP erreichbar, lehnte die Anmeldung aber ab (`MQTT connect refused, result 5`, "Not authorized", alle 5 s wiederholt). Ursache und Behebung lagen auf der Seite von Home-Assistant bzw. den Zugangsdaten (vom Benutzer behoben, Einzelheiten nicht bekannt).
+** Zweiter Lauf: `MQTT connected` 10,7 s nach dem Start (Zeitstempel seit Boot). Die WLAN-Adresse kam nach 8,0 s. Danach standen in den folgenden rund 30 s keine Fehler im Log.
+** Der Verbindungsaufbau zum WLAN dauert in allen drei Läufen 4 bis 8 s. Im letzten Lauf meldete das Log beim zweiten Versuch (nach 5 s) `WiFi connect failed, status -1` und `WiFi connect request failed: -120`, danach klappte es nach 8,0 s. Vermutung (nicht untersucht): Die Wiederholung nach 5 s greift in einen noch laufenden Verbindungsaufbau ein. Der Wiederholungstakt des Prototyps sollte dem Verbindungsaufbau angepasst werden.
+* *In Home-Assistant bestätigt (vom Benutzer, Bereich "Ein Thema abhören" der MQTT-Integration):* Nachrichten auf `mischpult/feasibility/uptime_s` kommen an ("Message 3 received on mischpult/feasibility/uptime_s"). Dass die Nachricht `online` auf `mischpult/feasibility/status` ebenfalls ankam, wurde nicht ausdrücklich bestätigt. Die MQTT-Geräteliste zeigt 0 Geräte, das ist erwartet: Ohne Discovery-Meldung legt Home-Assistant kein Gerät an (kommt in Schritt 4). Die Protokolle des Mosquitto-Add-ons blieben leer, eine erfolgreiche Anmeldung wird dort offenbar nicht protokolliert.
+* *Nicht geprüft:* Verhalten nach Broker-Neustart und WLAN-Ausfall, Dauerbetrieb.
+
+=== Home-Assistant-Studie, Schritt 4: LED aus Home-Assistant steuern (Stand 2026-11-29, abgeschlossen bis auf Verzögerung und Robustheit)
+
+* *Aufbau:* `feasibility/ha-mqtt/` enthält jetzt auch die LED-Ansteuerung (eigene Kopie des Overlays aus `feasibility/blink`, SPI-Treiber, Byte-Reihenfolge R, G, B). Das Board meldet die LED per MQTT-Discovery als `light`-Entität an, Themen:
+** `homeassistant/light/mischpult_feasibility_led/config` (Discovery, retained, JSON-Schema, `supported_color_modes: ["rgb"]`, `brightness: true`, `unique_id`, `device`-Block)
+** `mischpult/feasibility/led/set` (Befehle von Home-Assistant, abonniert) und `mischpult/feasibility/led/state` (Zustand, retained)
+** `mischpult/feasibility/status` als Verfügbarkeit (`online` retained, Last Will `offline`)
+* *Quelle der Formate:* Dokumentation von Home-Assistant (MQTT light, MQTT discovery), gelesen am 2026-11-29. Die Doku nennt kein Beispiel für den Befehls-JSON-Inhalt und sagt nicht, welche Felder immer enthalten sind. Der Code behandelt deshalb jedes der Felder `state`, `brightness`, `color` als optional.
+* *Befehle werden mit der JSON-Bibliothek von Zephyr gelesen* (`CONFIG_JSON_LIBRARY`). Die für C geschriebenen Makros kompilieren auch in C++23 (ohne Warnung).
+* *Gebaut:* ohne Fehler und ohne Warnungen in der gefilterten Ausgabe. Image 573524 B Flash (6,8 %), 178384 B DRAM (44,7 %).
+* *Auf Hardware beobachtet (nur Log):* Das Board verbindet mit WLAN und Broker (`MQTT connected` bei 10,3 s nach dem Start, Einzelmessung), ohne Fehlermeldung beim Ankündigen. 
+* *In Home-Assistant bestätigt (vom Benutzer):* Die Entität erscheint, und die LED reagiert richtig auf Ein, Aus, Farbe und Helligkeit. Das Kriterium "LED aus Home-Assistant ein-/ausschalten und Farbe ändern" ist damit erfüllt.
+* *Verzögerung (Benutzer, nicht gemessen):* Zwischen Bedienung und LED ist keine Verzögerung sichtbar. Für das Kriterium "unter einer Sekunde" ist das als Aussage akzeptiert.
+* *Dauerbetrieb:* läuft (vom Benutzer gestartet, Start und Dauer nicht festgehalten). Der Prototyp loggt den freien Speicher nicht, ein Speicherwachstum lässt sich damit nicht belegen. Beurteilt werden nur Abstürze und Verbindungsabbrüche (Log und Verfügbarkeit in Home-Assistant).
+* *Nicht geprüft:* Broker-Neustart (möglich, noch nicht ausgeführt), WLAN-Ausfall (kann der Benutzer zur Zeit nicht prüfen), Verhalten nach Neustart von Home-Assistant.
+
 == Offene Punkte
 
 * *Protokoll zu Home-Assistant:* Offen ist, ob MQTT, die ESPHome-Native-API oder die Home-Assistant-WebSocket-API verwendet wird. Annahme, nicht recherchiert: Zephyr bringt MQTT mit, die anderen beiden müssten selbst gebaut werden. Wird in der Home-Assistant-Studie entschieden und danach in den Anforderungen und im System Design nachgeführt.
-* *Abnahmekriterien der Studien:* Für keine Studie festgelegt. Als Nächstes die Home-Assistant-Studie. Home-Assistant läuft im Heimnetz mit einem MQTT-Broker, es sind aber noch keine MQTT-Clients angeschlossen (Stand 2026-11-24, Angabe des Benutzers). MQTT mit Home-Assistant-Discovery ist deshalb der erste Weg der Studie. Offen: Zugangsdaten und Erreichbarkeit des Brokers vom ESP32-S3 aus.
+* *Abnahmekriterien der Studien:* Nur für die Home-Assistant-Studie festgelegt (siehe dort), für die übrigen noch nicht. Home-Assistant läuft im Heimnetz mit einem MQTT-Broker, es sind aber noch keine MQTT-Clients angeschlossen (Stand 2026-11-24, Angabe des Benutzers). MQTT mit Home-Assistant-Discovery ist deshalb der erste Weg der Studie. Offen: Zugangsdaten und Erreichbarkeit des Brokers vom ESP32-S3 aus.
 
 == KiCad und WSL
 

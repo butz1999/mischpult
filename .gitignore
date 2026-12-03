@@ -1,0 +1,2 @@
+# Local credentials (WiFi, MQTT). Copy the matching *.example file and fill it in.
+secrets.conf
