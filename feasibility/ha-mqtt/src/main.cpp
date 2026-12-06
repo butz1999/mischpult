@@ -23,8 +23,13 @@
 #include <zephyr/net/mqtt.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_mgmt.h>
+#include <zephyr/net/net_pkt.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/net/wifi_mgmt.h>
+
+/* The WiFi driver allocates with k_malloc(), so the system heap is the one to
+ * watch. */
+extern "C" k_heap _system_heap;
 
 LOG_MODULE_REGISTER(ha_mqtt, CONFIG_HA_MQTT_LOG_LEVEL);
 
@@ -35,6 +40,7 @@ LOG_MODULE_REGISTER(ha_mqtt, CONFIG_HA_MQTT_LOG_LEVEL);
  */
 #define TOPIC_STATUS    "mischpult/feasibility/status"
 #define TOPIC_UPTIME    "mischpult/feasibility/uptime_s"
+#define TOPIC_DIAG      "mischpult/feasibility/diag"
 #define TOPIC_LED_SET   "mischpult/feasibility/led/set"
 #define TOPIC_LED_STATE "mischpult/feasibility/led/state"
 #define TOPIC_DISCOVERY "homeassistant/light/mischpult_feasibility_led/config"
@@ -42,12 +48,16 @@ LOG_MODULE_REGISTER(ha_mqtt, CONFIG_HA_MQTT_LOG_LEVEL);
 namespace
 {
 
-constexpr auto kRetryPeriod = K_SECONDS(5);
+/* Pause between connection attempts: starts short, doubles after each failed
+ * attempt. */
+constexpr int kRetryMinS = 5;
+constexpr int kRetryMaxS = 60;
 constexpr int kConnackTimeoutMs = 5000;
 constexpr int64_t kPublishPeriodMs = 10000;
 constexpr char kClientId[] = "mischpult-feasibility";
 
-/* Home Assistant discovery for a JSON light with RGB color (see the MQTT light docs). */
+/* Home Assistant discovery for a JSON light with RGB color (see the MQTT light
+ * docs). */
 constexpr char kDiscoveryPayload[] = "{\"name\":\"Mischpult LED\","
 				     "\"unique_id\":\"mischpult_feasibility_led\","
 				     "\"schema\":\"json\","
@@ -105,7 +115,23 @@ net_mgmt_event_callback ipv4_callback;
 std::atomic<bool> wifi_connected{false};
 std::atomic<bool> has_address{false};
 
-/* MQTT state, only touched from the main thread (callbacks run inside mqtt_input). */
+/*
+ * Diagnostics for the long-run study (are the dropouts of other WiFi devices
+ * caused by this board?). Counters only grow, so a gap while WiFi was down
+ * still shows up in the next report.
+ */
+struct Diagnostics {
+	std::atomic<uint32_t> wifi_disconnects{0};
+	std::atomic<int> last_disconnect_reason{0};
+	std::atomic<uint32_t> dhcp_bound{0}; /* first lease and every renewal */
+	std::atomic<uint32_t> mqtt_connects{0};
+	std::atomic<uint32_t> mqtt_failures{0}; /* failed connection attempts to the broker */
+};
+Diagnostics diag;
+net_if *wifi_iface = nullptr;
+
+/* MQTT state, only touched from the main thread (callbacks run inside
+ * mqtt_input). */
 mqtt_client client;
 net_sockaddr_in broker;
 uint8_t rx_buffer[512];
@@ -142,7 +168,8 @@ void apply_led()
 	}
 }
 
-/* Parses a command from Home Assistant and applies it. Changes the buffer in place. */
+/* Parses a command from Home Assistant and applies it. Changes the buffer in
+ * place. */
 void handle_led_command(char *payload, size_t length)
 {
 	LedCommand command{};
@@ -187,6 +214,8 @@ void wifi_event_handler(net_mgmt_event_callback *cb, uint64_t event, net_if *)
 	}
 	case NET_EVENT_WIFI_DISCONNECT_RESULT:
 		LOG_WRN("WiFi disconnected");
+		diag.wifi_disconnects++;
+		diag.last_disconnect_reason = static_cast<const wifi_status *>(cb->info)->status;
 		wifi_connected = false;
 		has_address = false;
 		break;
@@ -197,6 +226,10 @@ void wifi_event_handler(net_mgmt_event_callback *cb, uint64_t event, net_if *)
 
 void ipv4_event_handler(net_mgmt_event_callback *, uint64_t event, net_if *iface)
 {
+	if (event == NET_EVENT_IPV4_DHCP_BOUND) {
+		diag.dhcp_bound++;
+		return;
+	}
 	if (event != NET_EVENT_IPV4_ADDR_ADD) {
 		return;
 	}
@@ -227,12 +260,14 @@ int request_wifi_connect(net_if *iface)
 	return net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &params, sizeof(params));
 }
 
-/* Reads a received PUBLISH completely. Returns the number of bytes, or a negative errno. */
+/* Reads a received PUBLISH completely. Returns the number of bytes, or a
+ * negative errno. */
 int read_publish_payload(mqtt_client *mqtt, size_t length)
 {
 	if (length >= sizeof(command_buffer)) {
 		LOG_WRN("MQTT message too long (%u bytes), ignored", static_cast<unsigned>(length));
-		/* Read and drop it, otherwise the next mqtt_input() would see its remains. */
+		/* Read and drop it, otherwise the next mqtt_input() would see its remains.
+		 */
 		char drop[32];
 		while (length > 0) {
 			const size_t chunk = length < sizeof(drop) ? length : sizeof(drop);
@@ -267,6 +302,7 @@ void mqtt_event_handler(mqtt_client *mqtt, const mqtt_evt *event)
 			break;
 		}
 		mqtt_connected = true;
+		diag.mqtt_connects++;
 		LOG_INF("MQTT connected");
 		break;
 	case MQTT_EVT_DISCONNECT:
@@ -296,7 +332,8 @@ void mqtt_event_handler(mqtt_client *mqtt, const mqtt_evt *event)
 	}
 }
 
-/* Returns false if the broker address from secrets.conf is not a valid IPv4 address. */
+/* Returns false if the broker address from secrets.conf is not a valid IPv4
+ * address. */
 bool mqtt_client_setup()
 {
 	mqtt_client_init(&client);
@@ -314,7 +351,8 @@ bool mqtt_client_setup()
 	password = {reinterpret_cast<const uint8_t *>(CONFIG_APP_MQTT_PASSWORD),
 		    sizeof(CONFIG_APP_MQTT_PASSWORD) - 1};
 
-	/* Last will: the broker tells Home Assistant "offline" if the connection breaks. */
+	/* Last will: the broker tells Home Assistant "offline" if the connection
+	 * breaks. */
 	will_topic = {};
 	will_topic.topic.utf8 = reinterpret_cast<const uint8_t *>(TOPIC_STATUS);
 	will_topic.topic.size = sizeof(TOPIC_STATUS) - 1;
@@ -352,7 +390,8 @@ bool wait_for_input(int timeout_ms)
 	return rc > 0;
 }
 
-/* Processes incoming data and keep-alive. Returns a negative errno on a broken connection. */
+/* Processes incoming data and keep-alive. Returns a negative errno on a broken
+ * connection. */
 int service_mqtt(int timeout_ms)
 {
 	if (wait_for_input(timeout_ms)) {
@@ -427,13 +466,131 @@ bool connect_to_broker()
 	return true;
 }
 
-/* Announces the LED, then serves commands and publishes the uptime while connected. */
+/*
+ * Home Assistant sensors for the diagnostics. All read one JSON message
+ * (TOPIC_DIAG) through a value template. Sensors are in the "diagnostic"
+ * category, counters are marked total_increasing.
+ */
+struct DiagSensor {
+	const char *key; /* JSON field and part of the unique_id */
+	const char *name;
+	const char *unit;        /* nullptr: none */
+	const char *state_class; /* nullptr: none (text) */
+};
+constexpr std::array kDiagSensors = {
+	DiagSensor{"uptime_s", "Uptime", "s", "total_increasing"},
+	DiagSensor{"rssi", "WiFi RSSI", "dBm", "measurement"},
+	DiagSensor{"channel", "WiFi channel", nullptr, "measurement"},
+	DiagSensor{"bssid", "WiFi access point (BSSID)", nullptr, nullptr},
+	DiagSensor{"wifi_disconnects", "WiFi disconnects", nullptr, "total_increasing"},
+	DiagSensor{"disconnect_reason", "WiFi last disconnect reason", nullptr, nullptr},
+	DiagSensor{"dhcp_bound", "DHCP leases and renewals", nullptr, "total_increasing"},
+	DiagSensor{"mqtt_connects", "MQTT connects", nullptr, "total_increasing"},
+	DiagSensor{"mqtt_failures", "MQTT failed attempts", nullptr, "total_increasing"},
+	DiagSensor{"rx_pkt_free", "Net RX packets free", nullptr, "measurement"},
+	DiagSensor{"tx_pkt_free", "Net TX packets free", nullptr, "measurement"},
+	DiagSensor{"rx_buf_free", "Net RX buffers free", nullptr, "measurement"},
+	DiagSensor{"tx_buf_free", "Net TX buffers free", nullptr, "measurement"},
+	DiagSensor{"heap_free", "Heap free", "B", "measurement"},
+	DiagSensor{"heap_max_used", "Heap used maximum", "B", "measurement"},
+};
+
+/* Shared scratch buffer for the diagnostics messages (main thread only). */
+char diag_buffer[640];
+
+int publish_diag_discovery()
+{
+	for (const auto &sensor : kDiagSensors) {
+		char topic[96];
+		std::snprintf(topic, sizeof(topic),
+			      "homeassistant/sensor/mischpult_feasibility_%s/config", sensor.key);
+		char extra[96] = "";
+		int n = 0;
+		if (sensor.unit != nullptr) {
+			n += std::snprintf(extra + n, sizeof(extra) - n,
+					   "\"unit_of_measurement\":\"%s\",", sensor.unit);
+		}
+		if (sensor.state_class != nullptr) {
+			n += std::snprintf(extra + n, sizeof(extra) - n, "\"state_class\":\"%s\",",
+					   sensor.state_class);
+		}
+		const int len =
+			std::snprintf(diag_buffer, sizeof(diag_buffer),
+				      "{\"name\":\"%s\",\"unique_id\":\"mischpult_feasibility_%s\","
+				      "\"state_topic\":\"" TOPIC_DIAG "\","
+				      "\"value_template\":\"{{ value_json.%s }}\",%s"
+				      "\"entity_category\":\"diagnostic\","
+				      "\"availability_topic\":\"" TOPIC_STATUS "\","
+				      "\"device\":{\"identifiers\":[\"mischpult_feasibility\"]}}",
+				      sensor.name, sensor.key, sensor.key, extra);
+		if (len <= 0 || static_cast<size_t>(len) >= sizeof(diag_buffer)) {
+			LOG_ERR("Discovery for %s does not fit the buffer", sensor.key);
+			return -ENOMEM;
+		}
+		const int rc = publish(topic, diag_buffer, MQTT_QOS_1_AT_LEAST_ONCE, true);
+		if (rc != 0) {
+			return rc;
+		}
+	}
+	return 0;
+}
+
+uint32_t buf_pool_free(net_buf_pool *pool)
+{
+	return static_cast<uint32_t>(atomic_get(&pool->avail_count));
+}
+
+int publish_diag(int64_t now_ms)
+{
+	wifi_iface_status wifi{};
+	if (net_mgmt(NET_REQUEST_WIFI_IFACE_STATUS, wifi_iface, &wifi, sizeof(wifi)) != 0) {
+		wifi = {}; /* RSSI 0 and BSSID 00:... mean "no data" */
+	}
+	k_mem_slab *rx_pkt;
+	k_mem_slab *tx_pkt;
+	net_buf_pool *rx_buf;
+	net_buf_pool *tx_buf;
+	net_pkt_get_info(&rx_pkt, &tx_pkt, &rx_buf, &tx_buf);
+
+	sys_memory_stats heap{};
+	sys_heap_runtime_stats_get(&_system_heap.heap, &heap);
+
+	const int len = std::snprintf(
+		diag_buffer, sizeof(diag_buffer),
+		"{\"uptime_s\":%lld,\"rssi\":%d,\"channel\":%u,"
+		"\"bssid\":\"%02x:%02x:%02x:%02x:%02x:%02x\","
+		"\"wifi_disconnects\":%u,\"disconnect_reason\":%d,\"dhcp_bound\":%u,"
+		"\"mqtt_connects\":%u,\"mqtt_failures\":%u,"
+		"\"rx_pkt_free\":%u,\"tx_pkt_free\":%u,\"rx_buf_free\":%u,\"tx_buf_"
+		"free\":%u,"
+		"\"heap_free\":%u,\"heap_max_used\":%u}",
+		now_ms / 1000, wifi.rssi, wifi.channel, static_cast<uint8_t>(wifi.bssid[0]),
+		static_cast<uint8_t>(wifi.bssid[1]), static_cast<uint8_t>(wifi.bssid[2]),
+		static_cast<uint8_t>(wifi.bssid[3]), static_cast<uint8_t>(wifi.bssid[4]),
+		static_cast<uint8_t>(wifi.bssid[5]), diag.wifi_disconnects.load(),
+		diag.last_disconnect_reason.load(), diag.dhcp_bound.load(),
+		diag.mqtt_connects.load(), diag.mqtt_failures.load(),
+		k_mem_slab_num_free_get(rx_pkt), k_mem_slab_num_free_get(tx_pkt),
+		buf_pool_free(rx_buf), buf_pool_free(tx_buf),
+		static_cast<unsigned>(heap.free_bytes),
+		static_cast<unsigned>(heap.max_allocated_bytes));
+	if (len <= 0 || static_cast<size_t>(len) >= sizeof(diag_buffer)) {
+		LOG_ERR("Diagnostics message does not fit the buffer");
+		return -ENOMEM;
+	}
+	return publish(TOPIC_DIAG, diag_buffer, MQTT_QOS_0_AT_MOST_ONCE, false);
+}
+
+/* Announces the LED, then serves commands and publishes the uptime while
+ * connected. */
 void run_session()
 {
-	/* Order: discovery first, then availability and state, then listen for commands. */
+	/* Order: discovery first, then availability and state, then listen for
+	 * commands. */
 	if (publish(TOPIC_DISCOVERY, kDiscoveryPayload, MQTT_QOS_1_AT_LEAST_ONCE, true) != 0 ||
 	    publish(TOPIC_STATUS, "online", MQTT_QOS_1_AT_LEAST_ONCE, true) != 0 ||
-	    publish_led_state() != 0 || subscribe_to_commands() != 0) {
+	    publish_led_state() != 0 || publish_diag_discovery() != 0 ||
+	    subscribe_to_commands() != 0) {
 		LOG_ERR("Announcing the LED to Home Assistant failed");
 		mqtt_abort(&client);
 		mqtt_connected = false;
@@ -450,6 +607,10 @@ void run_session()
 			std::snprintf(payload, sizeof(payload), "%lld", now_ms / 1000);
 			if (publish(TOPIC_UPTIME, payload, MQTT_QOS_0_AT_MOST_ONCE, false) != 0) {
 				LOG_ERR("Publishing the uptime failed");
+				break;
+			}
+			if (publish_diag(now_ms) != 0) {
+				LOG_ERR("Publishing the diagnostics failed");
 				break;
 			}
 			last_publish_ms = now_ms;
@@ -496,15 +657,18 @@ int main()
 				     NET_EVENT_WIFI_CONNECT_RESULT |
 					     NET_EVENT_WIFI_DISCONNECT_RESULT);
 	net_mgmt_add_event_callback(&wifi_callback);
-	net_mgmt_init_event_callback(&ipv4_callback, ipv4_event_handler, NET_EVENT_IPV4_ADDR_ADD);
+	net_mgmt_init_event_callback(&ipv4_callback, ipv4_event_handler,
+				     NET_EVENT_IPV4_ADDR_ADD | NET_EVENT_IPV4_DHCP_BOUND);
 	net_mgmt_add_event_callback(&ipv4_callback);
 
 	net_if *iface = net_if_get_first_wifi();
+	wifi_iface = iface;
 	if (iface == nullptr) {
 		LOG_ERR("No WiFi interface found");
 		return 0;
 	}
 
+	int retry_s = kRetryMinS;
 	while (true) {
 		if (!wifi_connected) {
 			LOG_INF("Connecting to WiFi");
@@ -515,8 +679,12 @@ int main()
 		} else if (has_address) {
 			if (connect_to_broker()) {
 				run_session();
+				retry_s = kRetryMinS;
+			} else {
+				diag.mqtt_failures++;
+				retry_s = retry_s * 2 < kRetryMaxS ? retry_s * 2 : kRetryMaxS;
 			}
 		}
-		k_sleep(kRetryPeriod);
+		k_sleep(K_SECONDS(retry_s));
 	}
 }
