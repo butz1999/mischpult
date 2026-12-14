@@ -113,6 +113,10 @@ Vorhanden ist bisher nur das Waveshare ESP32-S3-DEV-KIT-N8R8 (siehe xref:sw/tool
 * *Stand der Diagnose (Benutzer, 2026-12-06):* Der Prototyp mit Diagnose (inklusive der Korrektur der Zähler) ist im Repository. Für die Machbarkeit genügt das. Die Zähler `wifi_disconnects`, `disconnect_reason` und `mqtt_connects` werden mit dem nächsten Dauertest des Benutzers überprüft (noch nicht ausgeführt). Welche Diagnosedaten im Produkt relevant sind, wird im Projekt (System- und SW-Design) neu entschieden. Der Prototyp ist dafür keine Vorgabe.
 * *Nicht geprüft:* Shelly-Diagnose-Entitäten (Uptime, RSSI) und HA-Protokoll zu den Lückenzeiten, Roaming-Einstellung der Shellies, Gemeinsamkeit der Lückenzeitpunkte über die vier Geräte.
 
+=== Pin-Belegung (Papierstudie, Stand 2026-12-13, Entwurf)
+
+Die Signalliste mit allen Pins, den Entscheiden und den offenen Punkten steht im xref:hw/hw-design.adoc#_signalliste[HW Design, Kapitel Signalliste]. Ergebnis der Papierstudie: Die GPIOs reichen nur mit einem I2C-Portexpander, dann aber ohne Reserve. Nichts davon ist auf Hardware oder gegen einen Schaltplan geprüft.
+
 == Offene Punkte
 
 * *Protokoll zu Home-Assistant:* Offen ist, ob MQTT, die ESPHome-Native-API oder die Home-Assistant-WebSocket-API verwendet wird. Annahme, nicht recherchiert: Zephyr bringt MQTT mit, die anderen beiden müssten selbst gebaut werden. Wird in der Home-Assistant-Studie entschieden und danach in den Anforderungen und im System Design nachgeführt.

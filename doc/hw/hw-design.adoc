@@ -4,16 +4,224 @@ Mechanik, Gehäuse und Aufbau. Setzt xref:../system/system-design.adoc[system-de
 
 == Komponenten Liste
 
-Lose Sammlung von schon bekannten / ausgesuchten Komponenten:
+Bestellung vom 2026-12-10:
 
 === Mouser
 
-* https://www.mouser.ch/de/ProductDetail/Bourns/PSM01-081A-103B2?qs=MAZTpT1IVl8bvIPPcNHmoQ%3D%3D[Potentiometer]
-* https://www.mouser.ch/de/ProductDetail/Bourns/PEC11R-4325F-S0012?qs=Zq5ylnUbLm4xKJFZnkQTMQ%3D%3D[Encoder mit Schalter]
-* https://mou.sr/4AIVxGB[USB-C-PD Breakout Board]
-* https://mou.sr/4thBCfA[USB-C-PD Breakout Board mit Schraubklemmen]
+* 5x https://www.mouser.ch/de/ProductDetail/Bourns/PSM01-081A-103B2?qs=MAZTpT1IVl8bvIPPcNHmoQ%3D%3D[Potentiometer mit Motor und Touch]
+* 2x https://www.mouser.ch/de/ProductDetail/Bourns/PEC11R-4325F-S0012?qs=Zq5ylnUbLm4xKJFZnkQTMQ%3D%3D[Encoder mit Schalter]
+* 2x https://mou.sr/4AIVxGB[USB-C-PD Breakout Board]
+* [.line-through]#https://mou.sr/4thBCfA[USB-C-PD Breakout Board mit Schraubklemmen]#
+* 5x https://mou.sr/4AG1Gny[Schalter LED weiss]
 
-=== Waveshare
+=== Bastelgarage
 
-* https://www.waveshare.com/2inch-capacitive-touch-lcd.htm[2" Display]
-* https://www.waveshare.com/2.8inch-capacitive-touch-lcd.htm[2.8" Display]
+* 3x https://www.bastelgarage.ch/l298n-schrittmotorendstufe-h-brucke-dc-motor-treiber[DC-Motorentreiber] (Dual H-Bridge L298N)
+* 1x https://www.bastelgarage.ch/2-zoll-capacitive-lcd-touch-display-240x320[Waveshare 2" LCD Touch Display]
+* https://www.bastelgarage.ch/waveshare-esp32-s3-entwicklungsboard[Waveshare ESP32-S3-DEV-KIT-N8R8]
+* 2x https://www.bastelgarage.ch/esp32-s3-dev-kit-n16r8-entwicklungsboard?search=n16r8[Waveshare ESP32-S3-DEV-KIT-N16R8] Empfehlung für OTA updates!
+* 3x https://www.bastelgarage.ch/s09-3-3v-step-up-down-converter-3-15v-nach-3-3v-600ma[DC/DC 3.3V] (600mA)
+* 5x https://www.bastelgarage.ch/buchsenleiste-female-1x40-polig-rm-2-54-mm[Buchsenleiste für uC]
+* 5x https://www.bastelgarage.ch/stiftleiste-male-1-x-40-polig-rm-2-54mm-gerade-kurze-pin[Stiftleiste kurz für uC]
+* [.line-through]#https://www.bastelgarage.ch/2-320x240-ips-tft-lcd-display-mit-microsd[DfRobot 2" Display]# Achtung ohne touch-screen!
+
+=== Digitec
+
+* https://www.digitec.ch/de/s1/product/exsys-einbau-adapter-usb-c-bu-st-usb-c-usb-c-usb-adapter-39539257[USB-C Gehäusedurchführung]
+
+=== Waveshare Datenblätter
+
+* https://docs.waveshare.com/ESP32-S3-DEV-KIT-N8R8[ESP32-S3-DEV-KIT-N8R8]
+* https://www.waveshare.com/2inch-capacitive-touch-lcd.htm[2" Display] 
+* [.line-through]#https://www.waveshare.com/2.8inch-capacitive-touch-lcd.htm[2.8" Display]# Achtung! Hat bereits einen ESP32 auf dem Board.
+
+== Komponentenliste
+
+* Stromversorgung
+** USB-C Gerätesteckdose
+** USB-C PD 9V
+*** 9V an DC-Motorentreiber
+*** 3.3V an ESP
+*** 3.3V an DC-Motorentreiber
+** DC/DC Wandeler 3.3V
+
+* Mikrocontroller
+** ESP32
+
+* Display
+** Waveshare 2" LCD
+*** MOSI (SPI)
+*** LCD_CS (Dout)
+*** LCD_DC (Dout)
+** Tochscreen
+*** SDA (I2C)
+*** SCK (I2C)
+*** TP_INT (Din)
+
+* Eingabe
+** 4x Schiebepotentiometer
+*** 4x (Ain)
+*** 4x (Touch)
+** Rotary-Encoder
+*** ENC_A (IRQin)
+*** ENC_B (IRQin)
+*** ENC_IN (Din)
+** 4x Taster
+*** 4x BTN_IN (Din)
+
+* Motorenansteuerung
+** 2x DC-Motorentreiber
+*** 4xPWM (PWMout)
+*** 4xDIR (Dout)
+*** 4x DC-Motor
+
+== Übersichtsdiagramm
+
+3.3V Speisung Port-Expander und LCD nicht im Diagramm eingetragen.
+
+[mermaid]
+----
+---
+config:
+  flowchart:
+    subGraphTitleMargin:
+      top: 10
+      bottom: 20
+    padding: 10
+    rankSpacing: 50
+---
+flowchart TD
+  subgraph PWR[⚡ Stromversorgung]
+    USB(USB-C Gerätesteckdose)
+    PD(USB-C PD 9V)
+    DCDC("DC/DC 3.3V")
+    USB === PD
+    PD == "9V" === DCDC
+  end
+
+  subgraph MCU[🧮 Mikrocontroller]
+    ESP(ESP32-S3)
+  end
+
+  subgraph EXPS[🧩 Portexpander]
+    EXP("I2C-Portexpander")
+  end
+
+  BUS(["I2C-Bus"])
+
+  subgraph DISP[🖥️ Display]
+    LCD("Waveshare 2#quot; LCD")
+    TOUCH(Touchscreen)
+  end
+
+  subgraph IN[👈 Eingabe]
+    POT("4x Schiebepotentiometer")
+    ENC(Drehgeber)
+    BTN("4x Taster")
+  end
+
+  subgraph MOT[Ⓜ️ Motoren]
+    DRV("2x DC-Motortreiber")
+    DCM("4x DC-Motor")
+    DRV --> DCM
+  end
+
+  PD   == "9V"   === DRV
+  DCDC == "3.3V" === DRV
+  DCDC == "3.3V" === ESP
+  %% DCDC == "3.3V" === LCD
+  %% DCDC == "3.3V" === EXP
+
+  ESP <-- "SPI: MOSI, SCLK, CS<br/>DC, BL (PWM)" --> LCD
+  BTN -- "4xBTN" --> EXP
+  ESP <-- "SDA, SCL" --> BUS
+  BUS <--> EXP
+  BUS <--> TOUCH
+  TOUCH -. "TP_INT" .-> ESP
+  LCD --- TOUCH
+
+  POT -- "4xAin, 4xTouch" --> ESP
+  ENC -. "ENC_A, ENC_B" .-> ESP
+  ENC -- "ENC_SW" --> ESP
+
+  ESP -- "4xPWM" --> DRV
+  EXP -- "4xDIR" --> DRV
+
+
+  classDef round rx:12,ry:12,font-size:24px
+  class PWR,MCU,EXPS,DISP,IN,MOT,LEG round
+----
+
+== Signalliste
+
+Ergebnis der Pin-Belegungs-Studie aus xref:../feasibility.adoc[feasibility.adoc]. Entwurf, Stand 2026-12-13.
+
+*Status:* Papierstudie, nichts davon auf Hardware oder gegen einen Schaltplan geprüft. Grundlage ist das Pinbelegungs-Bild des Waveshare-Boards (`doc/datasheets/esp32-s3-dev-kit-n8r8/`). Alles andere ist Annahme und als solche gekennzeichnet. Benachbart heisst physisch nebeneinander auf der Buchsenleiste des Boards.
+
+*Entscheide des Benutzers (2026-12-13):*
+
+* Ein I2C-Portexpander ist eingeplant. Er trägt die 4 Taster und die 4 Richtungssignale (DIR) der Motortreiber. Die Taster werden gepollt, der Expander hat keine Interrupt-Leitung zum ESP. Der Druckschalter des Inkrementalgebers liegt direkt am ESP.
+* Beide RST-Leitungen (Display, Touch) werden an den EN-Pin des ESP gelegt und belegen keinen GPIO. Der Zephyr-Treiber nutzt dann das Software-Reset-Kommando (Annahme, nicht geprüft).
+* Der Backlight (BL) hängt an einem PWM-Pin. Die LEDs der Schalter kommen später ebenfalls an den BL-PWM (optional, ohne Pin).
+* LRA-Treiber und 9V-Erkennung sind optional und belegen vorerst keinen Pin.
+* Verbaut sind 4 Schalter und 4 Potentiometer. Das fünfte Teil der Bestellung ist Reserve und hat keinen Pin.
+* Motortreiber (L298N-Modul, EN-Jumper gesteckt, Belegung nach Angabe des Benutzers): IN1 = DIR, IN2 = PWM. Annahme aus der Wahrheitstabelle des L298N (nicht aus dem Datenblatt gelesen): Bei DIR hoch ist der Motor aktiv, solange PWM tief ist, bei DIR tief, solange PWM hoch ist. Die Software muss die PWM-Polarität deshalb je nach Richtung umkehren. Es wechseln sich Fahren und Bremsen ab, es gibt keinen Leerlauf.
+
+*Ausgeschlossene Pins* (Quelle: Pinbelegungs-Bild, Anforderungen und `toolchain.adoc`):
+
+[cols="1,3"]
+|===
+|GPIO |Grund
+
+|19, 20 |natives USB (Programmieren und Debuggen), reserviert
+|35 bis 37 |intern vom Octal-PSRAM belegt, nicht herausgeführt
+|38 |RGB-LED des Boards (WS2812)
+|39 bis 42 |klassisches JTAG, als Reserve und Test-Pads freigehalten
+|43, 44 |UART0 der Konsole (CH343)
+|0 |BOOT-Taster des Boards
+|===
+
+Nutzbar bleiben 20 GPIOs ohne Vorbehalt (1, 2, 4 bis 18, 21, 47, 48) und die Strapping-Pins 3, 45 und 46. Diese drei werden nur für Ausgänge verwendet, die beim Reset hochohmig oder tief sind. Pegel beim Reset ist nicht geprüft.
+
+*Direkt am ESP32-S3 (23 Signale, alle 23 nutzbaren Pins belegt, keine Reserve):*
+
+[cols="1,2,3,3"]
+|===
+|GPIO |Signal |Funktion |Hinweis
+
+|4, 5, 6, 7 |FADER_AIN0 bis 3 |Fader-Position (ADC1) |ADC1 laut Annahme GPIO1 bis 10. ADC2 ist bei aktivem WLAN gestört (Annahme).
+|15, 16, 17, 18 |MOTOR_PWM0 bis 3 |PWM an IN2 des Motortreibers |LEDC, beliebige Pins (Annahme).
+|11, 12, 13, 14 |FADER_TOUCH0 bis 3 |Berührung der Fader |Touch-Kanäle laut Bild an GPIO1 bis 14.
+|8, 3, 46, 9 |LCD_MOSI, LCD_SCLK, LCD_DC, LCD_CS |SPI zum Display |GPIO3 und GPIO46 sind Strapping-Pins, beide als Ausgang.
+|45 |LCD_BL |Backlight (PWM) |Strapping-Pin, Ausgang.
+|1, 2 |I2C_SDA, I2C_SCL |gemeinsamer I2C-Bus (Touch, Expander) |Pull-ups nötig.
+|21 |TP_INT |Interrupt des Touch-Controllers |
+|10 |ENC_SW |Druckschalter des Inkrementalgebers |Direkt am ESP, mit Interrupt.
+|48, 47 |ENC_A, ENC_B |Inkrementalgeber |GPIO47 und GPIO48 werden vom Modul eventuell mit VDD_SPI versorgt (Annahme, nicht geprüft, siehe unten).
+|===
+
+*Am I2C-Portexpander (Annahme: MCP23017 mit 16 Pins, 8 belegt, 8 frei, ohne Interrupt-Leitung):*
+
+[cols="1,2,3"]
+|===
+|Expander-Pin |Signal |Funktion
+
+|GPA0 bis GPA3 |MOTOR_DIR0 bis 3 |Richtung, an IN1 des Motortreibers
+|GPB0 bis GPB3 |BTN0 bis 3 |die 4 Taster, werden gepollt
+|===
+
+Der Expander hat keine Interrupt-Leitung zum ESP. Die Software liest die Taster alle 5 bis 10 ms über I2C (Polling, Entprellen in der Software). Der Druckschalter des Inkrementalgebers liegt direkt am ESP (GPIO10), weil dieser Pin ohne Expander-Interrupt frei wird. Die Pin-Zahl am ESP bleibt bei 23.
+
+*Optional, ohne Pin-Zuordnung:*
+
+* 9V-Erkennung: ein Eingang am Expander (Annahme, Spannungsteiler nötig).
+* LEDs der Schalter: am BL-PWM, später zu klären (Strom, ob ein Pin reicht).
+* LRA-Treiber: am I2C-Bus.
+* PWM-Baustein am I2C-Bus (z.B. PCA9685 mit 16 Kanälen, 12 Bit): würde BL und die LEDs der Schalter übernehmen und einen GPIO frei machen. Der Zephyr-Treiber `nxp,pca9685` existiert laut Wissen des Agenten, nicht geprüft. Alle Kanäle teilen sich die Frequenz (bis rund 1,5 kHz laut Datenblatt, nicht geprüft). Für die Motor-PWM ist das zu langsam und eher hörbar.
+
+*Offene Punkte der Studie:*
+
+* GPIO47 und GPIO48: Spannung bei Octal-PSRAM prüfen (VDD_SPI). Das Datenblatt (`esp32_datasheet_en.pdf`) wurde vom Agenten nicht gelesen, die PDF-Werkzeuge fehlen. Sind es 1,8 V, wandern ENC_A und ENC_B auf andere Pins, und es fehlt ein Pin.
+* Pegel der Strapping-Pins 3, 45, 46 beim Reset und das Verhalten der Display-Eingänge dort prüfen.
+* Das Display-Modul hat laut Annahme einen RST-Pin ohne Pull-up. Schaltplan des Moduls fehlt im Repository.
+* Der Expander braucht Zeit pro I2C-Zugriff. Richtungswechsel der Motoren sind selten, die Taster werden alle 5 bis 10 ms gepollt (Annahme, dass das für die Bedienung reicht).
